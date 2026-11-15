@@ -140,6 +140,30 @@ fixture(({ queue, restart, advance, stored }) => {
     terminal.finishedAt, 'terminal failure ACK is idempotent');
 });
 
+for (const reloadBeforeFailure of [false, true]) {
+  fixture(({ queue, restart, stored, advance }) => {
+    const original = queue.enqueue({});
+    const claimed = queue.claim('worker', request(1));
+    const untouched = queue.enqueue({});
+    advance(DEFAULT_LEASE_MS);
+    const runner = reloadBeforeFailure ? restart() : queue;
+    rejects(() => runner.fail(original.id, 'other', 'budget', false, claimed.leaseToken),
+      'the old fence alone does not identify its worker');
+    rejects(() => runner.fail(original.id, 'worker', 'budget', true, claimed.leaseToken),
+      'late retryable failure cannot change the queue');
+    const terminal = runner.fail(original.id, 'worker', 'budget', false, claimed.leaseToken);
+    eq(terminal.status, 'failed', 'a permanent failure terminates the expired attempt');
+    eq(terminal.attempts, 1, 'reconciliation does not create an attempt');
+    eq(stored().jobs.find(job => job.id === original.id).failureReceipt.message, 'budget',
+      'original failure is durable');
+    eq(restart().fail(original.id, 'worker', 'budget', false, claimed.leaseToken).finishedAt,
+      terminal.finishedAt, 'repeated delivery acknowledges the same failure');
+    rejects(() => restart().fail(original.id, 'worker', 'changed', false, claimed.leaseToken),
+      'a changed report cannot overwrite the receipt');
+    eq(runner.claim('worker', request(2)).id, untouched.id, 'the rejected job cannot be replayed');
+  });
+}
+
 fixture(({ queue, restart }) => {
   eq(queue.claim('worker', request(1)), null, 'an empty poll persists a no-job receipt');
   const queued = queue.enqueue({});
@@ -160,7 +184,12 @@ fixture(({ queue, advance }) => {
   eq(queue.claim('first-worker', request(1)), null, 'a reassigned receipt never leaks the new worker lease');
   rejects(() => queue.complete(job.id, 'first-worker', {}, first.leaseToken),
     'the old worker cannot complete reassigned work');
+  rejects(() => queue.fail(job.id, 'first-worker', 'budget', false, first.leaseToken),
+    'permanent failure cannot displace a new owner');
   eq(queue.get(job.id).workerId, 'second-worker', 'rejected stale work preserves the new owner');
+  queue.complete(job.id, 'second-worker', {text: 'done'}, next.leaseToken);
+  rejects(() => queue.fail(job.id, 'first-worker', 'budget', false, first.leaseToken),
+    'late permanent failure cannot overwrite a completed result');
 });
 
 fixture(({ queue }) => {
