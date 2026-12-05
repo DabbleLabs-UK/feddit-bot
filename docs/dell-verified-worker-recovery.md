@@ -83,3 +83,17 @@ finished or exited. Retain the verified runtime pin and process-identity probe
 unless their removal has separately been reviewed. Do not restore a data backup
 over later natural work. An unverified version or ambiguous survivor is an
 operational blocker, not permission to bypass the guard.
+
+## Boot-retry deployment, 2026-12-05
+
+The unit had been quarantined since 2026-11-24 08:34:14 GMT, ten seconds after
+starting on a fresh boot (`IDENTITY_SNAPSHOT_UNVERIFIED`; the identity probe had
+started two seconds before the supervisor). Commit `e028291` was deployed as
+`releases/e028291-boot-retry`, differing from `d91884c-claim-reliability` only
+in the supervisor and `DEPLOYED_COMMIT`. Preflight: no native worker, no
+maintenance request, empty delivery outbox, readiness 0.34.1. The service was
+started once at 21:19 GMT, reached verified readiness with no restarts and
+completed jobs at 21:26:31 and 21:28:06 GMT with an empty outbox afterwards.
+The boot path is covered by offline tests only; DELL was not rebooted. Rollback
+is repointing `current` at the retained previous release after the native worker
+has exited. Exit 78 after launch still needs an operator and sends no alert.
