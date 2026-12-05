@@ -55,6 +55,13 @@ current and previous file, each at most 256 KiB. It never retains raw error
 messages, prompts, response bodies, URLs or credentials. Ensure no old systemd
 drop-in overrides the updated `WSLENV` list and silently drops this setting.
 
+One case is retried: no fresh inventory **before anything has been launched**,
+which happens just after a Windows boot while the probe is completing its first
+scans. The supervisor reports `awaiting_snapshot`, exits 1 and systemd asks
+again after `RestartSec`. Nothing launches without the same fresh proof. An
+unreadable or existing worker identity, any launch whose outcome is unconfirmed,
+and loss of the inventory after launch still quarantine with exit 78.
+
 An ordinary stop or detected runtime drift uses the previously tested, hash-pinned
 exclusive-console Ctrl+C helper. It stops new admission and lets the admitted job
 finish its result delivery. No Windows process is force-killed by the supervisor.

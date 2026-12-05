@@ -44,6 +44,14 @@ class UnsafeState(Exception):
     pass
 
 
+class SnapshotUnavailable(UnsafeState):
+    """No fresh inventory yet. Before any launch this proves nothing either
+    way, so nothing may start, but a later attempt may safely ask again."""
+
+    def __init__(self):
+        super().__init__("IDENTITY_SNAPSHOT_UNVERIFIED")
+
+
 def safe_reason(error):
     return str(error) if isinstance(error, UnsafeState) and str(error) in SAFE_REASONS else "CHECK_FAILED"
 
@@ -179,7 +187,7 @@ class Host:
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 pass
             sleep(0.25)
-        raise UnsafeState("IDENTITY_SNAPSHOT_UNVERIFIED")
+        raise SnapshotUnavailable()
 
     def heartbeat(self):
         try:
@@ -207,7 +215,7 @@ class Host:
 """
         if self.snapshot_path is not None:
             if self.last_observation is None or not 0 <= time.time() - self.last_observation[2] < 10:
-                raise UnsafeState("IDENTITY_SNAPSHOT_UNVERIFIED")
+                raise SnapshotUnavailable()
             proof = base64.b64encode(json.dumps({"observedAt": self.last_observation[2],
                                                  "processes": self.last_snapshot_processes}).encode()).decode("ascii")
             guard = "\n$proof = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(" + ps_quote(proof) + ")))\n" + r"""
@@ -419,12 +427,27 @@ class Supervisor:
                     if self.host.stop_failed() or self.clock() - stop_started >= STOP_SECONDS:
                         raise UnsafeState("GRACEFUL_STOP_UNCONFIRMED")
                 self.sleep(POLL_SECONDS)
+        except SnapshotUnavailable as error:
+            # Typical just after a Windows boot, while the identity probe is
+            # still completing its first scans. With no worker launched there is
+            # nothing to own or replace: exit retryably and let systemd ask again.
+            # Every launch still requires the same fresh proof.
+            if self.identity is None:
+                if self.stopping:
+                    return 0
+                self.health("awaiting_snapshot", reason=safe_reason(error))
+                self.host.notify("STATUS=Waiting for a fresh Windows process inventory; nothing launched")
+                return 1
+            return self.quarantine(error)
         except Exception as error:
             # Ownership or host visibility may be uncertain. Leave every native
             # process and its proxy intact and prohibit automatic replacement.
-            self.health("quarantined", reason=safe_reason(error))
-            self.host.notify("STATUS=Quarantined: worker ownership or runtime inspection unverified")
-            return QUARANTINE
+            return self.quarantine(error)
+
+    def quarantine(self, error):
+        self.health("quarantined", reason=safe_reason(error))
+        self.host.notify("STATUS=Quarantined: worker ownership or runtime inspection unverified")
+        return QUARANTINE
 
 
 def main():

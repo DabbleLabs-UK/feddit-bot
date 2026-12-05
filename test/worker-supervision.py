@@ -192,6 +192,67 @@ class SupervisorTests(unittest.TestCase):
         self.assert_quarantined()
         self.assertEqual(self.host.launches, 0)
 
+    def snapshot_gone(self, after=0):
+        original = self.host.inventory
+        calls = []
+        def inventory():
+            calls.append(1)
+            if len(calls) > after:
+                raise worker.SnapshotUnavailable()
+            return original()
+        self.host.inventory = inventory
+
+    def assert_retryable_without_launch(self):
+        self.assertEqual(self.run_supervisor(), 1)
+        self.assertEqual((self.host.launches, self.host.stops, self.host.cleaned), (0, 0, 0))
+        last = self.host.health[-1]
+        self.assertEqual((last["state"], last["ready"], last["reason"]),
+                         ("awaiting_snapshot", False, "IDENTITY_SNAPSHOT_UNVERIFIED"))
+        self.assertFalse(any(message.startswith("READY=1") for message in self.host.notices))
+
+    def test_boot_without_inventory_retries_and_never_launches(self):
+        self.snapshot_gone()
+        self.assert_retryable_without_launch()
+
+    def test_inventory_lost_during_readiness_retries_and_never_launches(self):
+        self.snapshot_gone(after=1)
+        self.assert_retryable_without_launch()
+
+    def test_proof_expired_before_launch_retries(self):
+        def launch():
+            raise worker.SnapshotUnavailable()
+        self.host.launch = launch
+        self.assert_retryable_without_launch()
+
+    def test_next_attempt_launches_once_inventory_arrives(self):
+        original = self.host.inventory
+        self.snapshot_gone()
+        self.assertEqual(self.run_supervisor(), 1)
+        self.host.inventory = original
+        retry = worker.Supervisor(self.host, clock=lambda: self.host.now, sleep=self.host.sleep)
+        self.assertEqual(retry.run(), 1)  # the fake worker later exits normally
+        self.assertEqual(self.host.launches, 1)
+
+    def test_retry_still_refuses_an_existing_worker(self):
+        original = self.host.inventory
+        self.snapshot_gone()
+        self.assertEqual(self.run_supervisor(), 1)
+        self.host.inventory, self.host.workers = original, [self.host.record]
+        self.supervisor = worker.Supervisor(self.host, clock=lambda: self.host.now, sleep=self.host.sleep)
+        self.assert_quarantined()
+        self.assertEqual(self.host.launches, 0)
+
+    def test_inventory_lost_after_launch_still_quarantines(self):
+        self.snapshot_gone(after=2)
+        self.assert_quarantined()
+        self.assertEqual((self.host.launches, self.host.stops), (1, 0))
+
+    def test_stop_while_waiting_for_inventory_is_clean(self):
+        self.snapshot_gone()
+        self.supervisor.stopping = True
+        self.assertEqual(self.run_supervisor(), 0)
+        self.assertEqual(self.host.launches, 0)
+
     def test_launch_acknowledgement_failure_prevents_retry_or_kill(self):
         self.host.launch_error = True
         self.assert_quarantined()
@@ -419,11 +480,11 @@ try {
         with self.assertRaisesRegex(worker.UnsafeState, "IDENTITY_SNAPSHOT_UNVERIFIED"):
             read()
 
-    def test_elevated_snapshot_stale_or_unreadable_is_quarantined(self):
+    def test_elevated_snapshot_stale_or_unreadable_is_unavailable(self):
         for transform in (lambda value: {**value, "observedAt": iso(self.host.now - 30)}, lambda _value: {}):
             with self.subTest(transform=transform):
                 _, read, _ = self.snapshot_fixture(transform)
-                with self.assertRaisesRegex(worker.UnsafeState, "IDENTITY_SNAPSHOT_UNVERIFIED"):
+                with self.assertRaisesRegex(worker.SnapshotUnavailable, "IDENTITY_SNAPSHOT_UNVERIFIED"):
                     read()
 
     def test_elevated_snapshot_sequence_cannot_replay(self):
