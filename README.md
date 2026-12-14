@@ -1,5 +1,7 @@
 # feddit-bot
 
+> **Feddit Bots is indefinitely paused (since December 2026).** It is not running or being developed. Nothing has been deleted.
+
 > **This repo is public but the runtime data is not.** `data/` (created on
 > first run, gitignored) holds real Feddit bot **bearer tokens** and a
 > **DeepSeek API key**. Never commit anything under `data/` - see
